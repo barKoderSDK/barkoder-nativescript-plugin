@@ -54,11 +54,16 @@ createNativeView(): Object {
   initNativeView(): void {
     super.initNativeView();
     this._isNativeViewReady = true;
-    // Flush all queued settings
-    for (const fn of this._pendingSettings) {
-      fn();
-    }
+    // Flush all queued settings; one failing setting must not drop the ones queued after it
+    const pending = this._pendingSettings;
     this._pendingSettings = [];
+    for (const fn of pending) {
+      try {
+        fn();
+      } catch (e) {
+        console.error("Barkoder: failed to apply a queued setting:", e);
+      }
+    }
   }
 
   disposeNativeView(): void {
@@ -75,6 +80,8 @@ createNativeView(): Object {
   }
 
   setLicenseKey(licenseKey: string): void {
+    // Always remember the key: createNativeView() runs again if the native view is re-created
+    this._pendingLicenseKey = licenseKey;
     if (this.bkdView) {
       this.bkdView.config = new com.barkoder.BarkoderConfig(
         this._context,
@@ -90,33 +97,35 @@ createNativeView(): Object {
     BarkoderResultCallback: BarkoderConstants.BarkoderResultCallback
   ): void {
     this._runWhenReady(() => {
-      const resultCallback = new com.barkoder.interfaces.BarkoderResultCallback({
-        scanningFinished: (
-          results: any[],
-          thumbnails: any,
-          resultImage: any
-        ) => {
-          const jsThumbnails = [];
-          if(thumbnails != null) {
-            for (let i = 0; i < thumbnails.length; i++) {
-              jsThumbnails.push(thumbnails[i]);
-            }
-          }
-          const convertedThumbnails = jsThumbnails.map((bitmap) => {
+      this.bkdView.startScanning(this._createResultCallback(BarkoderResultCallback));
+    });
+  }
+
+  /**
+   * Wraps a JS result callback in the native BarkoderResultCallback.
+   * Thumbnails (Bitmap[]) and the result image (Bitmap) are converted to ImageSource,
+   * the same shape the iOS implementation delivers.
+   */
+  private _createResultCallback(callback: BarkoderConstants.BarkoderResultCallback): any {
+    return new com.barkoder.interfaces.BarkoderResultCallback({
+      scanningFinished: (results: any, thumbnails: any, resultImage: any) => {
+        const convertedThumbnails: ImageSource[] = [];
+        if (thumbnails != null) {
+          for (let i = 0; i < thumbnails.length; i++) {
+            const bitmap = thumbnails[i];
+            if (bitmap == null) continue;
             const imgSrc = new ImageSource();
             imgSrc.setNativeSource(bitmap);
-            return imgSrc;
-          });
-          const convertedResultImage = new ImageSource();
+            convertedThumbnails.push(imgSrc);
+          }
+        }
+        let convertedResultImage: ImageSource = null;
+        if (resultImage != null) {
+          convertedResultImage = new ImageSource();
           convertedResultImage.setNativeSource(resultImage);
-          BarkoderResultCallback.scanningFinished(
-            results,
-            convertedThumbnails,
-            convertedResultImage
-          );
-        },
-      });
-      this.bkdView.startScanning(resultCallback);
+        }
+        callback.scanningFinished(results, convertedThumbnails, convertedResultImage);
+      },
     });
   }
 
@@ -138,15 +147,7 @@ createNativeView(): Object {
     this._runWhenReady(() => {
       const BarkoderHelper = com.barkoder.BarkoderHelper;
       const bitmap = ImageSource.fromBase64Sync(base64Image).android;
-      const resultCallback = new com.barkoder.interfaces.BarkoderResultCallback({
-        scanningFinished: (
-          results: any[],
-          thumbnails: any[],
-          resultImage: any
-        ) => {
-          BarkoderResultCallback.scanningFinished(results, thumbnails, resultImage);
-        },
-      });
+      const resultCallback = this._createResultCallback(BarkoderResultCallback);
       BarkoderHelper.scanImage(bitmap, this.bkdView.config, resultCallback, this._context);
     });
   }
@@ -163,14 +164,19 @@ createNativeView(): Object {
     this._runWhenReady(() => { this.bkdView.pauseScanning(); });
   }
 
-  isFlashAvailable(callback: BarkoderConstants.FlashAvailableCallback) {
-    this._runWhenReady(() => {
-      const isFlashAvailableCallback = new com.barkoder.interfaces.FlashAvailableCallback({
-        onFlashAvailable: (isFlashAvailable: any) => {
-          callback.onFlashAvailable(isFlashAvailable);
-        },
+  isFlashAvailable(callback?: BarkoderConstants.FlashAvailableCallback): Promise<boolean> {
+    return new Promise((resolve) => {
+      this._runWhenReady(() => {
+        const isFlashAvailableCallback = new com.barkoder.interfaces.FlashAvailableCallback({
+          onFlashAvailable: (isFlashAvailable: boolean) => {
+            resolve(isFlashAvailable);
+            if (callback) {
+              callback.onFlashAvailable(isFlashAvailable);
+            }
+          },
+        });
+        this.bkdView.isFlashAvailable(isFlashAvailableCallback);
       });
-      this.bkdView.isFlashAvailable(isFlashAvailableCallback);
     });
   }
 
@@ -195,17 +201,23 @@ createNativeView(): Object {
   }
 
   setAREmitResultsAtSessionEndOnly(enabled: boolean): void {
-    this._runWhenReady(() => { this.bkdView.config.arConfig.emitResultsAtSessionEndOnly = enabled; });
+    // The field is a boxed java.lang.Boolean; the setter takes a primitive boolean
+    this._runWhenReady(() => { this.bkdView.config.arConfig.setEmitResultsAtSessionEndOnly(enabled); });
   }
 
-  getMaxZoomFactor(callback: BarkoderConstants.MaxZoomAvailableCallback) {
-    this._runWhenReady(() => {
-      const MaxZoomCallback = new com.barkoder.interfaces.MaxZoomAvailableCallback({
-        onMaxZoomAvailable: (maxZoomFacttor: any) => {
-          callback.onMaxZoomAvailable(maxZoomFacttor);
-        },
+  getMaxZoomFactor(callback?: BarkoderConstants.MaxZoomAvailableCallback): Promise<number> {
+    return new Promise((resolve) => {
+      this._runWhenReady(() => {
+        const maxZoomCallback = new com.barkoder.interfaces.MaxZoomAvailableCallback({
+          onMaxZoomAvailable: (maxZoomFactor: number) => {
+            resolve(maxZoomFactor);
+            if (callback) {
+              callback.onMaxZoomAvailable(maxZoomFactor);
+            }
+          },
+        });
+        this.bkdView.getMaxZoomFactor(maxZoomCallback);
       });
-      this.bkdView.getMaxZoomFactor(MaxZoomCallback);
     });
   }
 
@@ -316,6 +328,24 @@ createNativeView(): Object {
       }
       this.bkdView.configureFlashButton(visible, nativePosition, iconSize, nativeTintColor, nativeBackgroundColor, cornerRadius, padding, useCustomIcon, nativeFlashOnBitmap, nativeFlashOffBitmap);
     });
+  }
+
+  /**
+   * Decodes a Base64 string (optionally prefixed with "data:image/...;base64,") into a Bitmap.
+   * Used by the configure*Button methods for custom icons.
+   */
+  private decodeBase64ToBitmap(base64String: string): android.graphics.Bitmap | null {
+    if (!base64String) {
+      return null;
+    }
+    try {
+      const cleanString = base64String.replace(/^data:image\/[a-zA-Z+.-]+;base64,/, '');
+      const decodedBytes = android.util.Base64.decode(cleanString, android.util.Base64.DEFAULT);
+      return android.graphics.BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
+    } catch (e) {
+      console.error("Error decoding Base64 string to Bitmap:", e);
+      return null;
+    }
   }
 
   configureCloseButton(
@@ -483,8 +513,18 @@ createNativeView(): Object {
     return this.bkdView.config.isVibrateOnSuccessEnabled();
   }
 
+  /**
+   * Retrieves the version of the Barkoder SDK
+   */
   getVersion(): any {
     return com.barkoder.Barkoder.GetVersion();
+  }
+
+  /**
+   * Retrieves the version of the native Barkoder decoding library
+   */
+  getLibVersion(): any {
+    return com.barkoder.Barkoder.GetLibVersion();
   }
 
   getMsiCheckSumType(): any {
@@ -737,6 +777,10 @@ createNativeView(): Object {
         return this.bkdView.config.getDecoderConfig().Code93.enabled;
       case BarkoderConstants.DecoderType.Code39:
         return this.bkdView.config.getDecoderConfig().Code39.enabled;
+      case BarkoderConstants.DecoderType.Codabar:
+        return this.bkdView.config.getDecoderConfig().Codabar.enabled;
+      case BarkoderConstants.DecoderType.Code32:
+        return this.bkdView.config.getDecoderConfig().Code32.enabled;
       case BarkoderConstants.DecoderType.Telepen:
         return this.bkdView.config.getDecoderConfig().Telepen.enabled;
       case BarkoderConstants.DecoderType.Code11:
@@ -834,6 +878,7 @@ createNativeView(): Object {
       this.bkdView.config.getDecoderConfig().Datalogic25.enabled = false;
       this.bkdView.config.getDecoderConfig().COOP25.enabled = false;
       this.bkdView.config.getDecoderConfig().Dotcode.enabled = false;
+      this.bkdView.config.getDecoderConfig().Code32.enabled = false;
       this.bkdView.config.getDecoderConfig().IDDocument.enabled = false;
       this.bkdView.config.getDecoderConfig().Databar14.enabled = false;
       this.bkdView.config.getDecoderConfig().DatabarLimited.enabled = false;
@@ -877,6 +922,7 @@ createNativeView(): Object {
           case BarkoderConstants.DecoderType.Dotcode: this.bkdView.config.getDecoderConfig().Dotcode.enabled = true; break;
           case BarkoderConstants.DecoderType.IDDocument: this.bkdView.config.getDecoderConfig().IDDocument.enabled = true; break;
           case BarkoderConstants.DecoderType.Codabar: this.bkdView.config.getDecoderConfig().Codabar.enabled = true; break;
+          case BarkoderConstants.DecoderType.Code32: this.bkdView.config.getDecoderConfig().Code32.enabled = true; break;
           case BarkoderConstants.DecoderType.Databar14: this.bkdView.config.getDecoderConfig().Databar14.enabled = true; break;
           case BarkoderConstants.DecoderType.DatabarExpanded: this.bkdView.config.getDecoderConfig().DatabarExpanded.enabled = true; break;
           case BarkoderConstants.DecoderType.DatabarLimited: this.bkdView.config.getDecoderConfig().DatabarLimited.enabled = true; break;
@@ -977,6 +1023,12 @@ createNativeView(): Object {
         case BarkoderConstants.DecoderType.Dotcode:
           this.bkdView.config.getDecoderConfig().Dotcode.minimumLength = minimumLength;
           this.bkdView.config.getDecoderConfig().Dotcode.maximumLength = maximumLength; break;
+        case BarkoderConstants.DecoderType.Codabar:
+          this.bkdView.config.getDecoderConfig().Codabar.minimumLength = minimumLength;
+          this.bkdView.config.getDecoderConfig().Codabar.maximumLength = maximumLength; break;
+        case BarkoderConstants.DecoderType.Code32:
+          this.bkdView.config.getDecoderConfig().Code32.minimumLength = minimumLength;
+          this.bkdView.config.getDecoderConfig().Code32.maximumLength = maximumLength; break;
         default: break;
       }
     });
@@ -1012,6 +1064,8 @@ createNativeView(): Object {
       case BarkoderConstants.DecoderType.Datalogic25: return this.bkdView.config.getDecoderConfig().Datalogic25.maximumLength;
       case BarkoderConstants.DecoderType.COOP25: return this.bkdView.config.getDecoderConfig().COOP25.maximumLength;
       case BarkoderConstants.DecoderType.Dotcode: return this.bkdView.config.getDecoderConfig().Dotcode.maximumLength;
+      case BarkoderConstants.DecoderType.Codabar: return this.bkdView.config.getDecoderConfig().Codabar.maximumLength;
+      case BarkoderConstants.DecoderType.Code32: return this.bkdView.config.getDecoderConfig().Code32.maximumLength;
     }
   }
 
@@ -1045,6 +1099,8 @@ createNativeView(): Object {
       case BarkoderConstants.DecoderType.Datalogic25: return this.bkdView.config.getDecoderConfig().Datalogic25.minimumLength;
       case BarkoderConstants.DecoderType.COOP25: return this.bkdView.config.getDecoderConfig().COOP25.minimumLength;
       case BarkoderConstants.DecoderType.Dotcode: return this.bkdView.config.getDecoderConfig().Dotcode.minimumLength;
+      case BarkoderConstants.DecoderType.Codabar: return this.bkdView.config.getDecoderConfig().Codabar.minimumLength;
+      case BarkoderConstants.DecoderType.Code32: return this.bkdView.config.getDecoderConfig().Code32.minimumLength;
     }
   }
 
@@ -1123,6 +1179,10 @@ createNativeView(): Object {
     this._runWhenReady(() => { this.bkdView.config.getDecoderConfig().QR.dpmMode = dpmModeEnabled; });
   }
 
+  setQrMultiPartMergeEnabled(enabled: boolean): void {
+    this._runWhenReady(() => { this.bkdView.config.getDecoderConfig().QR.multiPartMerge = enabled; });
+  }
+
   setQRMicroDpmModeEnabled(dpmModeEnabled: boolean): void {
     this._runWhenReady(() => { this.bkdView.config.getDecoderConfig().QRMicro.dpmMode = dpmModeEnabled; });
   }
@@ -1135,6 +1195,11 @@ createNativeView(): Object {
   isQRDpmModeEnabled(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.getDecoderConfig().QR.dpmMode;
+  }
+
+  isQrMultiPartMergeEnabled(): any {
+    if (!this.bkdView) return null;
+    return this.bkdView.config.getDecoderConfig().QR.multiPartMerge;
   }
 
   isQRMicroDpmModeEnabled(): any {
@@ -1178,6 +1243,42 @@ createNativeView(): Object {
   getThresholdBetweenDuplicatesScans(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.getThresholdBetweenDuplicatesScans();
+  }
+
+  setResultConfirmationCount(count: number): void {
+    this._runWhenReady(() => { this.bkdView.config.setResultConfirmationCount(count); });
+  }
+
+  getResultConfirmationCount(): any {
+    if (!this.bkdView) return null;
+    return this.bkdView.config.getResultConfirmationCount();
+  }
+
+  setResultConfirmationMinDurationMs(minDurationMs: number): void {
+    this._runWhenReady(() => { this.bkdView.config.setResultConfirmationMinDurationMs(minDurationMs); });
+  }
+
+  getResultConfirmationMinDurationMs(): any {
+    if (!this.bkdView) return null;
+    return this.bkdView.config.getResultConfirmationMinDurationMs();
+  }
+
+  setResultConfirmationTimeoutMs(timeoutMs: number): void {
+    this._runWhenReady(() => { this.bkdView.config.setResultConfirmationTimeoutMs(timeoutMs); });
+  }
+
+  getResultConfirmationTimeoutMs(): any {
+    if (!this.bkdView) return null;
+    return this.bkdView.config.getResultConfirmationTimeoutMs();
+  }
+
+  setResultConfirmationResetOnNewBarcodeMs(resetOnNewBarcodeMs: number): void {
+    this._runWhenReady(() => { this.bkdView.config.setResultConfirmationResetOnNewBarcodeMs(resetOnNewBarcodeMs); });
+  }
+
+  getResultConfirmationResetOnNewBarcodeMs(): any {
+    if (!this.bkdView) return null;
+    return this.bkdView.config.getResultConfirmationResetOnNewBarcodeMs();
   }
 
   getMulticodeCachingEnabled(): any {
@@ -1277,6 +1378,19 @@ createNativeView(): Object {
     this._runWhenReady(() => { this.bkdView.setDynamicExposure(mode); });
   }
 
+  setExposureCompensationSequence(values: number[]): void {
+    // Copy now: the call may be queued until the native view is ready
+    const sequence = (values || []).slice();
+    this._runWhenReady(() => {
+      // Native signature is setExposureCompensationSequence(float[]); an empty array stops cycling
+      const nativeValues = (Array as any).create("float", sequence.length);
+      for (let i = 0; i < sequence.length; i++) {
+        nativeValues[i] = sequence[i];
+      }
+      this.bkdView.setExposureCompensationSequence(nativeValues);
+    });
+  }
+
   setCentricFocusAndExposure(enabled: boolean): void {
     this._runWhenReady(() => { this.bkdView.setCentricFocusAndExposure(enabled); });
   }
@@ -1295,7 +1409,13 @@ createNativeView(): Object {
     });
   }
 
-  setBarkoderARMode(arMode: BarkoderConstants.BarkoderARMode): void {
+  selectVisibleBarcodes(): void {
+    this._runWhenReady(() => {
+      this.bkdView.selectVisibleBarcodes();
+    });
+  }
+
+  setARMode(arMode: BarkoderConstants.BarkoderARMode): void {
     this._runWhenReady(() => {
       if (arMode == BarkoderConstants.BarkoderARMode.OFF) {
         this.bkdView.config.arConfig.arMode = com.barkoder.enums.BarkoderARMode.OFF;
@@ -1311,12 +1431,12 @@ createNativeView(): Object {
     });
   }
 
-  getBarkoderARMode(): any {
+  getARMode(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.arConfig.arMode;
   }
 
-  setBarkoderARLocationType(locationType: BarkoderConstants.BarkoderARLocationType): void {
+  setARLocationType(locationType: BarkoderConstants.BarkoderARLocationType): void {
     this._runWhenReady(() => {
       if (locationType == BarkoderConstants.BarkoderARLocationType.NONE) {
         this.bkdView.config.arConfig.locationType = com.barkoder.enums.BarkoderARLocationType.NONE;
@@ -1328,12 +1448,12 @@ createNativeView(): Object {
     });
   }
 
-  getBarkoderARLocationType(): any {
+  getARLocationType(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.arConfig.locationType;
   }
 
-  setBarkoderARHeaderShowMode(headerShowMode: BarkoderConstants.BarkoderARHeaderShowMode): void {
+  setARHeaderShowMode(headerShowMode: BarkoderConstants.BarkoderARHeaderShowMode): void {
     this._runWhenReady(() => {
       if (headerShowMode == BarkoderConstants.BarkoderARHeaderShowMode.NEVER) {
         this.bkdView.config.arConfig.headerShowMode = com.barkoder.enums.BarkoderARHeaderShowMode.NEVER;
@@ -1345,22 +1465,23 @@ createNativeView(): Object {
     });
   }
 
-  getBarkoderARHeaderShowMode(): any {
+  getARHeaderShowMode(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.arConfig.headerShowMode;
   }
 
-  setBarkoderARoverlayRefresh(overlayRefresh: BarkoderConstants.BarkoderAROverlayRefresh): void {
+  setAROverlayRefresh(overlayRefresh: BarkoderConstants.BarkoderAROverlayRefresh): void {
     this._runWhenReady(() => {
+      // The SDK declares this enum in com.barkoder.overlaymanager, not com.barkoder.enums
       if (overlayRefresh == BarkoderConstants.BarkoderAROverlayRefresh.SMOOTH) {
-        this.bkdView.config.arConfig.overlayRefresh = com.barkoder.enums.BarkoderAROverlayRefresh.SMOOTH;
+        this.bkdView.config.arConfig.overlayRefresh = com.barkoder.overlaymanager.BarkoderAROverlayRefresh.SMOOTH;
       } else if (overlayRefresh == BarkoderConstants.BarkoderAROverlayRefresh.NORMAL) {
-        this.bkdView.config.arConfig.overlayRefresh = com.barkoder.enums.BarkoderAROverlayRefresh.NORMAL;
+        this.bkdView.config.arConfig.overlayRefresh = com.barkoder.overlaymanager.BarkoderAROverlayRefresh.NORMAL;
       }
     });
   }
 
-  getBarkoderARoverlayRefresh(): any {
+  getAROverlayRefresh(): any {
     if (!this.bkdView) return null;
     return this.bkdView.config.arConfig.overlayRefresh;
   }
@@ -1563,9 +1684,10 @@ createNativeView(): Object {
     this._runWhenReady(() => { this.bkdView.config.arConfig.setHeaderTextFormat(format); });
   }
 
-  getARHeaderTextFormat(format: string): any {
+  getARHeaderTextFormat(_format?: string): any {
     if (!this.bkdView) return null;
-    return this.bkdView.config.arConfig.getHeaderTextFormat(format);
+    // Native getter takes no arguments; the parameter is kept only for backwards compatibility
+    return this.bkdView.config.arConfig.getHeaderTextFormat();
   }
 
   setRoiCenterMark(roiCenterMark: number): void {
@@ -1646,14 +1768,13 @@ createNativeView(): Object {
     });
   }
 
+  /**
+   * Converts a color string to a signed Android ARGB int.
+   * Accepts what NativeScript's Color accepts: #RGB, #RRGGBB, #RRGGBBAA, names, rgb()/rgba().
+   * The previous parser read only the first six hex digits, so an alpha channel was dropped.
+   */
   private hexToAndroidColor(hexColor: string): number {
-    hexColor = hexColor.replace("#", "");
-    const red = parseInt(hexColor.substring(0, 2), 16);
-    const green = parseInt(hexColor.substring(2, 4), 16);
-    const blue = parseInt(hexColor.substring(4, 6), 16);
-    const androidColor = android.graphics.Color.rgb(red, green, blue);
-
-    return androidColor;
+    return new Color(hexColor).android;
   }
 
   getPropertiesAndMethods(obj: any): void {

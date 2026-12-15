@@ -30,6 +30,14 @@ declare class BarkoderConfig extends NSObject {
 
 	regionOfInterestVisible: boolean;
 
+	resultConfirmationCount: number;
+
+	resultConfirmationMinDurationMs: number;
+
+	resultConfirmationResetOnNewBarcodeMs: number;
+
+	resultConfirmationTimeoutMs: number;
+
 	roiLineColor: UIColor;
 
 	roiLineWidth: number;
@@ -170,6 +178,8 @@ declare class BarkoderView extends UIView implements BarkoderPreviewFramesDelega
 	pauseScanning(): void;
 
 	setBarkoderPerformanceDelegate(delegate: BarkoderPerformanceDelegate): void;
+
+	setExposureCompensationSequence(values: NSArray<number> | number[]): void;
 
 	setFlash(enabled: boolean): void;
 

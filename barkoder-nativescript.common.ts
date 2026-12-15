@@ -1,6 +1,4 @@
-import { Observable } from 'tns-core-modules/data/observable';
-
-import { View } from '@nativescript/core';
+import { Color, Observable, View } from '@nativescript/core';
 import { isAndroid, isIOS } from "@nativescript/core/platform";
 import { BarkoderViewAndroid } from './barkoder-nativescript.android';
 import { BarkoderViewIOS } from './barkoder-nativescript.ios';
@@ -109,6 +107,11 @@ export enum Code39ChecksumType {
   Enabled = 1
 }
 
+export enum IdDocumentMasterChecksumType {
+  Disabled = 0,
+  Enabled = 1
+}
+
   export enum BarkoderCameraPosition {
     Back = 0,
     Front = 1
@@ -173,7 +176,7 @@ export class BarkoderConfig {
   locationInPreviewEnabled?: boolean;
   pinchToZoomEnabled?: boolean;
   regionOfInterestVisible?: boolean;
-  barkoderResolution?: number; 
+  barkoderResolution?: number | BarkoderResolution;
   beepOnSuccessEnabled?: boolean;
   vibrateOnSuccessEnabled?: boolean;
   decoder?: DekoderConfig;
@@ -182,23 +185,45 @@ export class BarkoderConfig {
       Object.assign(this, config);
   }
 
+  /**
+   * The native SDKs read colors as signed ARGB ints (see the SDK's templates.json);
+   * Android's JSONObject.getInt() rejects a "#RRGGBB" string and aborts the whole config.
+   */
+  private static colorToArgbInt(value: any): number | undefined {
+      if (value === null || value === undefined) return undefined;
+      if (typeof value === 'number') return value | 0;
+      return new Color(value).argb | 0;
+  }
+
+  /** barkoderResolution is an int natively (HD = 0, FHD = 1, UHD = 2). */
+  private static resolutionToInt(value: any): number | undefined {
+      if (value === null || value === undefined) return undefined;
+      if (typeof value === 'number') return value;
+      switch (value) {
+          case BarkoderResolution.HD: return 0;
+          case BarkoderResolution.FHD: return 1;
+          case BarkoderResolution.UHD: return 2;
+          default: return undefined;
+      }
+  }
+
   toJsonString(): string {
       const configAsJson: { [key: string]: any } = {
-          "locationLineColor": this.locationLineColor,
+          "locationLineColor": BarkoderConfig.colorToArgbInt(this.locationLineColor),
           "locationLineWidth": this.locationLineWidth,
-          "roiLineColor": this.roiLineColor,
+          "roiLineColor": BarkoderConfig.colorToArgbInt(this.roiLineColor),
           "roiLineWidth": this.roiLineWidth,
-          "roiOverlayBackgroundColor": this.roiOverlayBackgroundColor,
+          "roiOverlayBackgroundColor": BarkoderConfig.colorToArgbInt(this.roiOverlayBackgroundColor),
           "closeSessionOnResultEnabled": this.closeSessionOnResultEnabled,
           "imageResultEnabled": this.imageResultEnabled,
           "locationInImageResultEnabled": this.locationInImageResultEnabled,
           "locationInPreviewEnabled": this.locationInPreviewEnabled,
           "pinchToZoomEnabled": this.pinchToZoomEnabled,
           "regionOfInterestVisible": this.regionOfInterestVisible,
-          "barkoderResolution": this.barkoderResolution,
+          "barkoderResolution": BarkoderConfig.resolutionToInt(this.barkoderResolution),
           "beepOnSuccessEnabled": this.beepOnSuccessEnabled,
           "vibrateOnSuccessEnabled": this.vibrateOnSuccessEnabled,
-          "decoder": this.decoder.toMap()
+          "decoder": this.decoder ? this.decoder.toMap() : undefined
       };
 
       return JSON.stringify(configAsJson);
@@ -236,7 +261,7 @@ export class DekoderConfig {
   code32?: BarcodeConfig;
   telepen?: BarcodeConfig;
   dotcode?: BarcodeConfig;
-  idDocument?: BarcodeConfig;
+  idDocument?: IdDocumentBarcodeConfig | BarcodeConfig;
   databar14?: BarcodeConfig;
   databarExpanded?: BarcodeConfig;
   databarLimited?: BarcodeConfig;
@@ -246,6 +271,8 @@ export class DekoderConfig {
   australianPost?: BarcodeConfig;
   royalMail?: BarcodeConfig;
   kix?: BarcodeConfig;
+  japanesePost?: BarcodeConfig;
+  /** @deprecated misspelled; use japanesePost */
   japanasePost?: BarcodeConfig;
   maxicode?: BarcodeConfig;
   ocrText?: BarcodeConfig;
@@ -285,7 +312,11 @@ export class DekoderConfig {
       'Code 32': this.code32?.toMap(),   
       'Telepen': this.telepen?.toMap(), 
       'Dotcode': this.dotcode?.toMap(),
-      'IDDocument': this.dotcode?.toMap(),
+      // The Android SDK reads "masterChecksum" unconditionally for ID Document,
+      // so it is always sent (Disabled unless set, as in the SDK templates).
+      'ID Document': this.idDocument
+        ? { masterChecksum: IdDocumentMasterChecksumType.Disabled, ...this.idDocument.toMap() }
+        : undefined,
       'Databar 14': this.databar14?.toMap(),
       'Databar Expanded': this.databarExpanded?.toMap(),
       'Databar Limited': this.databarLimited?.toMap(),
@@ -295,9 +326,9 @@ export class DekoderConfig {
       'Australian Post': this.australianPost?.toMap(),
       'Royal Mail': this.royalMail?.toMap(),
       'KIX': this.kix?.toMap(),
-      'Japanase Post': this.japanasePost?.toMap(),
+      'Japanese Post': (this.japanesePost ?? this.japanasePost)?.toMap(),
       'MaxiCode': this.maxicode?.toMap(),
-      'OCR Text': this.maxicode?.toMap(),
+      'OCR Text': this.ocrText?.toMap(),
       'general': this.general?.toMap()
     }
 
@@ -424,6 +455,26 @@ export class Code11BarcodeConfig {
   setLengthRange(minLength: number, maxLength: number) {
     this.minLength = minLength;
     this.maxLength = maxLength;
+  }
+}
+
+export class IdDocumentBarcodeConfig {
+  enabled?: boolean;
+  masterChecksum?: IdDocumentMasterChecksumType;
+
+  constructor(config: Partial<IdDocumentBarcodeConfig>) {
+    Object.assign(this, config);
+  }
+
+  toMap() {
+    const map: { [key: string]: any } = {
+      "enabled": this.enabled
+    }
+    if (this.masterChecksum != null) {
+      map["masterChecksum"] = this.masterChecksum;
+    }
+
+    return map;
   }
 }
 
