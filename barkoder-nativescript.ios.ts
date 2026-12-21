@@ -1,29 +1,23 @@
 import { BarkoderConstants } from "./barkoder-nativescript.common";
 import { Color, View } from "@nativescript/core";
+import { ios } from "@nativescript/core/application";
 import { ImageSource } from '@nativescript/core';
 import { Utils } from '@nativescript/core';
-
-// Native classes from Barkoder.framework / BarkoderSDK.framework, resolved by the iOS runtime.
-// Declared here (module scope) so the plugin compiles in an app without generated iOS typings.
-declare const BarkoderView: any;
-declare const BarkoderHelper: any;
-declare const BarkoderCameraPosition: any;
-declare const iBarkoder: any;
-declare const Config: any;
-declare const BarkoderConfig: any;
-type BarkoderConfig = any;
-declare const LicenseCheckResult: any;
-type LicenseCheckResult = any;
-declare const BarkoderResultDelegate: any;
-interface BarkoderResultDelegate {}
-type DecoderResult = any;
 
 export class BarkoderViewIOS extends View {
   public bkdView: any;
   public licenseKeyProperty: any;
   private _licenseKey: string;
-  // Strong reference to the active result delegate, so it is not collected while scanning
-  private _resultDelegate: any;
+  // The iOS SDK has setters only for these two: the last values set
+  private _roiExposureMetering: number = 0;
+  private _exposureCompensationSequence: number[] = [];
+  // The SDK has no getters for these: the last value set through the plugin, starting at the SDK's defaults
+  private _flashEnabled: boolean = false;
+  private _cameraPosition: BarkoderConstants.BarkoderCameraPosition = BarkoderConstants.BarkoderCameraPosition.Back;
+  private _centricFocusAndExposure: boolean = false;
+  private _dynamicExposure: number = 0;
+  private _videoStabilization: boolean = false;
+  private _customOptionsGlobal: { [option: string]: number } = {};
 
   constructor() {
     super();
@@ -36,9 +30,7 @@ export class BarkoderViewIOS extends View {
    */
   startScanning(callback: BarkoderConstants.BarkoderResultCallback): void {
     const resultDelegate = new BarkoderViewWraper(callback);
-    // Keep the delegate alive on this view. It used to be assigned to Application.ios.delegate,
-    // which replaced the app delegate class with an instance and broke Application.ios.addDelegateHandler().
-    this._resultDelegate = resultDelegate;
+    ios.delegate = resultDelegate;
     this.bkdView.startScanningError(resultDelegate);
   }
 
@@ -55,8 +47,8 @@ export class BarkoderViewIOS extends View {
     // Convert Base64 to UIImage
     const uiImage = this.convertBase64ToUIImage(base64Image);
     const resultDelegate = new BarkoderViewWraper(callback);
-    this._resultDelegate = resultDelegate;
-    BarkoderHelper.scanImageBkdConfigResultDelegate(uiImage, this.bkdView.config, resultDelegate);
+    ios.delegate = resultDelegate;
+    BarkoderHelper.scanImageBkdConfigResultDelegate(uiImage,this.bkdView.config, resultDelegate)
   }
 
   convertBase64ToUIImage(base64String: string): UIImage | null {
@@ -66,11 +58,7 @@ export class BarkoderViewIOS extends View {
     }
 
     // Decode the Base64 string to NSData
-    // Ignore line breaks/whitespace, as ImageSource.fromBase64Sync does
-    const imageData = NSData.alloc().initWithBase64EncodedStringOptions(
-      base64String,
-      NSDataBase64DecodingOptions.IgnoreUnknownCharacters
-    );
+    const imageData = NSData.alloc().initWithBase64EncodedStringOptions(base64String, 0); // Using 0 as the option
 
     if (!imageData) {
       console.warn('Failed to decode Base64 string to NSData');
@@ -100,14 +88,12 @@ export class BarkoderViewIOS extends View {
    * Checks whether the device has a built-in flash (torch) that can be used for illumination during barcode scanning
    */
   isFlashAvailable(
-    callback?: BarkoderConstants.FlashAvailableCallback
+    callback: BarkoderConstants.FlashAvailableCallback
   ): Promise<boolean> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       this.bkdView.isFlashAvailable((flashAvailable: boolean) => {
         resolve(flashAvailable);
-        if (callback) {
-          callback.onFlashAvailable(flashAvailable);
-        }
+        callback.onFlashAvailable(flashAvailable);
       });
     });
   }
@@ -116,7 +102,13 @@ export class BarkoderViewIOS extends View {
    * Enables or disables the device's flash (torch) for illumination during barcode scanning
    */
   setFlashEnabled(enabled: boolean): void {
+    this._flashEnabled = enabled;
     this.bkdView.setFlash(enabled);
+  }
+
+  // The last value given to setFlashEnabled (the SDK has no getter); false before that
+  isFlashEnabled(): boolean {
+    return this._flashEnabled;
   }
 
   setPreviewMirrored(mirrored: boolean = true): void {
@@ -135,14 +127,12 @@ export class BarkoderViewIOS extends View {
    * Retrieves the maximum available zoom factor for the device's camera
    */
   getMaxZoomFactor(
-    callback?: BarkoderConstants.MaxZoomAvailableCallback
+    callback: BarkoderConstants.MaxZoomAvailableCallback
   ): Promise<number> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       this.bkdView.getMaxZoomFactor((maxZoomFactor: number) => {
         resolve(maxZoomFactor);
-        if (callback) {
-          callback.onMaxZoomAvailable(maxZoomFactor);
-        }
+        callback.onMaxZoomAvailable(maxZoomFactor);
       });
     });
   }
@@ -366,7 +356,7 @@ export class BarkoderViewIOS extends View {
    * Retrieves the region of interest (ROI)
    */
   getRegionOfInterest(): any {
-    return this.bkdView.config.getRegionOfInterest();
+    return this.bkdView.config.getRegionOfInterest;
   }
 
   /**
@@ -419,14 +409,14 @@ export class BarkoderViewIOS extends View {
   }
 
   /**
-   * Retrieves the version of the Barkoder SDK
+   * Retrieves the version of the Barkoder library
    */
   getVersion(): any {
     return iBarkoder.GetVersion();
   }
 
   /**
-   * Retrieves the version of the native Barkoder decoding library
+   * Retrieves the version of the native barcode decoding library
    */
   getLibVersion(): any {
     return iBarkoder.GetLibVersion();
@@ -484,8 +474,7 @@ export class BarkoderViewIOS extends View {
    * Sets the encoding character set for barcode scanning
    */
   setEncodingCharacterSet(encodingCharacterSet: any): void {
-    // encodingCharacterSet lives on the decoder Config (as on Android), not on BarkoderConfig
-    this.bkdView.config.decoderConfig.encodingCharacterSet = encodingCharacterSet;
+    this.bkdView.config.encodingCharacterSet = encodingCharacterSet;
   }
 
   /**
@@ -612,10 +601,6 @@ export class BarkoderViewIOS extends View {
         return this.bkdView.config.decoderConfig.code93.enabled;
       case BarkoderConstants.DecoderType.Code39:
         return this.bkdView.config.decoderConfig.code39.enabled;
-      case BarkoderConstants.DecoderType.Codabar:
-        return this.bkdView.config.decoderConfig.codabar.enabled;
-      case BarkoderConstants.DecoderType.Code32:
-        return this.bkdView.config.decoderConfig.code32.enabled;
       case BarkoderConstants.DecoderType.Telepen:
         return this.bkdView.config.decoderConfig.telepen.enabled;
       case BarkoderConstants.DecoderType.Code11:
@@ -680,6 +665,28 @@ export class BarkoderViewIOS extends View {
         return this.bkdView.config.decoderConfig.maxiCode.enabled;
       case BarkoderConstants.DecoderType.OCRText:
         return this.bkdView.config.decoderConfig.ocrText.enabled;
+      case BarkoderConstants.DecoderType.Codabar:
+        return this.bkdView.config.decoderConfig.codabar.enabled;
+      case BarkoderConstants.DecoderType.Code32:
+        return this.bkdView.config.decoderConfig.code32.enabled;
+      case BarkoderConstants.DecoderType.RMQR:
+        return this.bkdView.config.decoderConfig.rmqr.enabled;
+      case BarkoderConstants.DecoderType.Pharmacode:
+        return this.bkdView.config.decoderConfig.pharmacode.enabled;
+      case BarkoderConstants.DecoderType.PharmacodeTwoTrack:
+        return this.bkdView.config.decoderConfig.pharmacodeTwoTrack.enabled;
+      case BarkoderConstants.DecoderType.UPU4State:
+        return this.bkdView.config.decoderConfig.upu4State.enabled;
+      case BarkoderConstants.DecoderType.CanadaPost:
+        return this.bkdView.config.decoderConfig.canadaPost.enabled;
+      case BarkoderConstants.DecoderType.HanXin:
+        return this.bkdView.config.decoderConfig.hanXin.enabled;
+      case BarkoderConstants.DecoderType.Mailmark:
+        return this.bkdView.config.decoderConfig.mailmark.enabled;
+      case BarkoderConstants.DecoderType.CEPNet:
+        return this.bkdView.config.decoderConfig.cepnet.enabled;
+      default:
+        return false;
     }
   }
 
@@ -689,23 +696,7 @@ export class BarkoderViewIOS extends View {
     }
 
     try {
-      // Native API: +[BarkoderHelper sadlImageFromExtra:(NSDictionary *)]. It reads the
-      // "formattedJSON" string from the extra dictionary. Results reach JS with extra
-      // converted to [{ key, value }], so rebuild the dictionary unless one was passed.
-      let nativeExtra: any = extra;
-      if (!(extra instanceof NSDictionary)) {
-        const entries: { key: any; value: any }[] = Array.isArray(extra)
-          ? extra
-          : Object.keys(extra).map((key) => ({ key, value: extra[key] }));
-        const dict = NSMutableDictionary.new();
-        for (const entry of entries) {
-          if (entry && entry.key != null && entry.value != null) {
-            dict.setObjectForKey(String(entry.value), String(entry.key));
-          }
-        }
-        nativeExtra = dict;
-      }
-      const uiImage = BarkoderHelper.sadlImageFromExtra(nativeExtra);
+      const uiImage = BarkoderHelper.sadlImage(extra);
 
       if (!uiImage) {
         return null;
@@ -766,6 +757,14 @@ export class BarkoderViewIOS extends View {
     this.bkdView.config.decoderConfig.japanesePost.enabled = false;
     this.bkdView.config.decoderConfig.maxiCode.enabled = false;
     this.bkdView.config.decoderConfig.ocrText.enabled = false;
+    this.bkdView.config.decoderConfig.rmqr.enabled = false;
+    this.bkdView.config.decoderConfig.pharmacode.enabled = false;
+    this.bkdView.config.decoderConfig.pharmacodeTwoTrack.enabled = false;
+    this.bkdView.config.decoderConfig.upu4State.enabled = false;
+    this.bkdView.config.decoderConfig.canadaPost.enabled = false;
+    this.bkdView.config.decoderConfig.hanXin.enabled = false;
+    this.bkdView.config.decoderConfig.mailmark.enabled = false;
+    this.bkdView.config.decoderConfig.cepnet.enabled = false;
     decoders.forEach((dt: BarkoderConstants.DecoderType) => {
       switch (dt) {
         case BarkoderConstants.DecoderType.Aztec:
@@ -852,9 +851,6 @@ export class BarkoderViewIOS extends View {
         case BarkoderConstants.DecoderType.Codabar:
           this.bkdView.config.decoderConfig.codabar.enabled = true;
           break;
-        case BarkoderConstants.DecoderType.Code32:
-          this.bkdView.config.decoderConfig.code32.enabled = true;
-          break;
         case BarkoderConstants.DecoderType.Databar14:
           this.bkdView.config.decoderConfig.databar14.enabled = true;
           break;
@@ -890,6 +886,33 @@ export class BarkoderViewIOS extends View {
             break;
         case BarkoderConstants.DecoderType.OCRText:
           this.bkdView.config.decoderConfig.ocrText.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.Code32:
+          this.bkdView.config.decoderConfig.code32.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.RMQR:
+          this.bkdView.config.decoderConfig.rmqr.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.Pharmacode:
+          this.bkdView.config.decoderConfig.pharmacode.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.PharmacodeTwoTrack:
+          this.bkdView.config.decoderConfig.pharmacodeTwoTrack.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.UPU4State:
+          this.bkdView.config.decoderConfig.upu4State.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.CanadaPost:
+          this.bkdView.config.decoderConfig.canadaPost.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.HanXin:
+          this.bkdView.config.decoderConfig.hanXin.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.Mailmark:
+          this.bkdView.config.decoderConfig.mailmark.enabled = true;
+          break;
+        case BarkoderConstants.DecoderType.CEPNet:
+          this.bkdView.config.decoderConfig.cepnet.enabled = true;
           break;
         default:
           break;
@@ -953,8 +976,12 @@ export class BarkoderViewIOS extends View {
         return this.bkdView.config.decoderConfig.dotcode.maximumLength;
       case BarkoderConstants.DecoderType.Codabar:
         return this.bkdView.config.decoderConfig.codabar.maximumLength;
-      case BarkoderConstants.DecoderType.Code32:
-        return this.bkdView.config.decoderConfig.code32.maximumLength;
+      case BarkoderConstants.DecoderType.Pharmacode:
+        return this.bkdView.config.decoderConfig.pharmacode.maximumLength;
+      case BarkoderConstants.DecoderType.PharmacodeTwoTrack:
+        return this.bkdView.config.decoderConfig.pharmacodeTwoTrack.maximumLength;
+      default:
+        return null;
     }
   }
 
@@ -1014,8 +1041,12 @@ export class BarkoderViewIOS extends View {
         return this.bkdView.config.decoderConfig.dotcode.minimumLength;
       case BarkoderConstants.DecoderType.Codabar:
         return this.bkdView.config.decoderConfig.codabar.minimumLength;
-      case BarkoderConstants.DecoderType.Code32:
-        return this.bkdView.config.decoderConfig.code32.minimumLength;
+      case BarkoderConstants.DecoderType.Pharmacode:
+        return this.bkdView.config.decoderConfig.pharmacode.minimumLength;
+      case BarkoderConstants.DecoderType.PharmacodeTwoTrack:
+        return this.bkdView.config.decoderConfig.pharmacodeTwoTrack.minimumLength;
+      default:
+        return null;
     }
   }
 
@@ -1185,16 +1216,14 @@ export class BarkoderViewIOS extends View {
         );
         break;
       case BarkoderConstants.DecoderType.Codabar:
-        this.bkdView.config.decoderConfig.codabar.setLengthRangeWithMinimumMaximum(
-          minimumLength,
-          maximumLength
-        );
+        this.bkdView.config.decoderConfig.codabar.setLengthRangeWithMinimumMaximum(minimumLength, maximumLength);
         break;
-      case BarkoderConstants.DecoderType.Code32:
-        this.bkdView.config.decoderConfig.code32.setLengthRangeWithMinimumMaximum(
-          minimumLength,
-          maximumLength
-        );
+      // the number of bars
+      case BarkoderConstants.DecoderType.Pharmacode:
+        this.bkdView.config.decoderConfig.pharmacode.setLengthRangeWithMinimumMaximum(minimumLength, maximumLength);
+        break;
+      case BarkoderConstants.DecoderType.PharmacodeTwoTrack:
+        this.bkdView.config.decoderConfig.pharmacodeTwoTrack.setLengthRangeWithMinimumMaximum(minimumLength, maximumLength);
         break;
       default:
         break;
@@ -1213,6 +1242,14 @@ export class BarkoderViewIOS extends View {
    */
   setDuplicatesDelayMs(duplicateDelayMs: number): void {
     this.bkdView.config.decoderConfig.duplicatesDelayMs = duplicateDelayMs;
+  }
+
+  /**
+   * Time limit of one frame's decoding in milliseconds; 0 (default) = no limit. When it is up, the frame
+   * returns what it has read so far. In AR mode setARDecodingTimeoutMs is used instead.
+   */
+  setDecodingTimeoutMs(decodingTimeoutMs: number): void {
+    this.bkdView.config.decoderConfig.decodingTimeoutMs = decodingTimeoutMs;
   }
 
   /**
@@ -1281,6 +1318,10 @@ export class BarkoderViewIOS extends View {
    */
   getDuplicatesDelayMs(): any {
     return this.bkdView.config.decoderConfig.duplicatesDelayMs;
+  }
+
+  getDecodingTimeoutMs(): any {
+    return this.bkdView.config.decoderConfig.decodingTimeoutMs;
   }
 
   /**
@@ -1352,66 +1393,6 @@ export class BarkoderViewIOS extends View {
    */
   getThresholdBetweenDuplicatesScans(): any {
     return this.bkdView.config.thresholdBetweenDuplicatesScans;
-  }
-
-  /**
-   * Sets how many times the same barcode must be detected within the result confirmation timeout before it is returned.
-   * Default value is 1 (result is returned on the first detection)
-   */
-  setResultConfirmationCount(count: number): void {
-    this.bkdView.config.resultConfirmationCount = count;
-  }
-
-  /**
-   * Retrieves how many times the same barcode must be detected before it is returned
-   */
-  getResultConfirmationCount(): any {
-    return this.bkdView.config.resultConfirmationCount;
-  }
-
-  /**
-   * Sets the minimum time (in milliseconds) a barcode must stay in view, counted from its first detection, before it is returned.
-   * Default value is 0 (no minimum time)
-   */
-  setResultConfirmationMinDurationMs(minDurationMs: number): void {
-    this.bkdView.config.resultConfirmationMinDurationMs = minDurationMs;
-  }
-
-  /**
-   * Retrieves the minimum time (in milliseconds) a barcode must stay in view before it is returned
-   */
-  getResultConfirmationMinDurationMs(): any {
-    return this.bkdView.config.resultConfirmationMinDurationMs;
-  }
-
-  /**
-   * Sets the time window (in milliseconds) in which the confirmation count detections of the same barcode must occur.
-   * Default value is 3000. Value of 0 or less disables the timeout
-   */
-  setResultConfirmationTimeoutMs(timeoutMs: number): void {
-    this.bkdView.config.resultConfirmationTimeoutMs = timeoutMs;
-  }
-
-  /**
-   * Retrieves the time window (in milliseconds) for result confirmation
-   */
-  getResultConfirmationTimeoutMs(): any {
-    return this.bkdView.config.resultConfirmationTimeoutMs;
-  }
-
-  /**
-   * Sets how long (in milliseconds) a barcode still being confirmed may go unread while other barcodes are read,
-   * before its confirmation starts over. Default value is 0 (off)
-   */
-  setResultConfirmationResetOnNewBarcodeMs(resetOnNewBarcodeMs: number): void {
-    this.bkdView.config.resultConfirmationResetOnNewBarcodeMs = resetOnNewBarcodeMs;
-  }
-
-  /**
-   * Retrieves how long (in milliseconds) a barcode being confirmed may go unread before its confirmation starts over
-   */
-  getResultConfirmationResetOnNewBarcodeMs(): any {
-    return this.bkdView.config.resultConfirmationResetOnNewBarcodeMs;
   }
 
   /**
@@ -1508,13 +1489,31 @@ export class BarkoderViewIOS extends View {
     this.bkdView.config.decoderConfig.upcE1.expandToUPCA = enabled
   }
 
+  getUPCEexpandToUPCA(): any {
+    return this.bkdView.config.decoderConfig.upcE.expandToUPCA;
+  }
+
+  getUPCE1expandToUPCA(): any {
+    return this.bkdView.config.decoderConfig.upcE1.expandToUPCA;
+  }
+
   setCustomOption(string: string, mode: number): void {
     this.bkdView.config.decoderConfig.setcustomOptionValue(string, mode)
   }
 
+  getCustomOption(option: string): any {
+    return this.bkdView.config.decoderConfig.getcustomOption(option);
+  }
+
+  // Global, as on Android (Config setcustomOptionGlobal), not only this view's decoder config
   setCustomOptionGlobal(string: string, mode: number): void {
-    // Class method +[Config setcustomOptionGlobal:value:] (Android: Barkoder.SetCustomOptionGlobal)
+    this._customOptionsGlobal[string] = mode;
     Config.setcustomOptionGlobalValue(string, mode);
+  }
+
+  // The last value given to setCustomOptionGlobal for this option (the SDK has no getter); null before that
+  getCustomOptionGlobal(option: string): number | null {
+    return option in this._customOptionsGlobal ? this._customOptionsGlobal[option] : null;
   }
 
   setLicenseKey(licenseKey: string): void {
@@ -1527,36 +1526,48 @@ export class BarkoderViewIOS extends View {
   }
 
   setDynamicExposure(number: number): void {
+    this._dynamicExposure = number;
     this.bkdView.setDynamicExposure(number);
   }
 
-  /**
-   * Cycles through the supplied exposure compensation values, such as [-1, 0, 1].
-   * An empty array stops cycling and resets compensation to zero
-   */
-  setExposureCompensationSequence(values: number[]): void {
-    const sequence = values || [];
-    // Native signature is setExposureCompensationSequence(NSArray<NSNumber *>), bridged to Swift [Float]
-    const nativeValues = NSMutableArray.alloc().initWithCapacity(sequence.length);
-    for (let i = 0; i < sequence.length; i++) {
-      nativeValues.addObject(NSNumber.numberWithFloat(sequence[i]));
-    }
-    this.bkdView.setExposureCompensationSequence(nativeValues);
+  // The last value given to setDynamicExposure (the SDK has no getter); 0 before that
+  getDynamicExposure(): number {
+    return this._dynamicExposure;
   }
+
   setCentricFocusAndExposure(enabled : boolean) : void {
+    this._centricFocusAndExposure = enabled;
     this.bkdView.setCentricFocusAndExposure(enabled);
   }
 
+  // The last value given to setCentricFocusAndExposure (the SDK has no getter); false before that
+  getCentricFocusAndExposure(): boolean {
+    return this._centricFocusAndExposure;
+  }
+
   setVideoStabilization(enabled: boolean): void {
+    this._videoStabilization = enabled;
     this.bkdView.setVideoStabilization(enabled)
+  }
+
+  // The last value given to setVideoStabilization (the SDK has no getter); false before that
+  getVideoStabilization(): boolean {
+    return this._videoStabilization;
   }
 
   setCamera(cameraPosition: BarkoderConstants.BarkoderCameraPosition): void {
      if(cameraPosition == BarkoderConstants.BarkoderCameraPosition.Front) {
+       this._cameraPosition = cameraPosition;
        this.bkdView.setCamera(BarkoderCameraPosition.FRONT);
         } else if (cameraPosition == BarkoderConstants.BarkoderCameraPosition.Back) {
+       this._cameraPosition = cameraPosition;
        this.bkdView.setCamera(BarkoderCameraPosition.BACK);
         }
+  }
+
+  // The last camera given to setCamera (the SDK has no getter); Back before that
+  getCamera(): BarkoderConstants.BarkoderCameraPosition {
+    return this._cameraPosition;
   }
 
   selectVisibleBarcodes(): void {
@@ -1610,11 +1621,10 @@ export class BarkoderViewIOS extends View {
    }
  
   setAROverlayRefresh(overlayRefresh: BarkoderConstants.BarkoderAROverlayRefresh): void {
-     // Native enum BarkoderAROverlayRefresh: Smooth = 0, Normal = 1
      if (overlayRefresh == BarkoderConstants.BarkoderAROverlayRefresh.SMOOTH) {
-       this.bkdView.config.arConfig.overlayRefresh = 0;
-     } else if (overlayRefresh == BarkoderConstants.BarkoderAROverlayRefresh.NORMAL) {
        this.bkdView.config.arConfig.overlayRefresh = 1;
+     } else if (overlayRefresh == BarkoderConstants.BarkoderAROverlayRefresh.NORMAL) {
+       this.bkdView.config.arConfig.overlayRefresh = 2;
      }
    }
  
@@ -1668,7 +1678,7 @@ export class BarkoderViewIOS extends View {
      this.bkdView.config.arConfig.headerVerticalTextMargin = margin
    }
  
-   getARHeaderVerticalTextMargin(): any {
+   getARHeaderVerticalTextMargin(): void {
      return this.bkdView.config.arConfig.headerVerticalTextMargin
    }
  
@@ -1676,7 +1686,7 @@ export class BarkoderViewIOS extends View {
      this.bkdView.config.arConfig.headerHorizontalTextMargin = margin
    }
  
-   getARHeaderHorizontalTextMargin(): any {
+   getARHeaderHorizontalTextMargin(): void {
      return this.bkdView.config.arConfig.headerHorizontalTextMargin
    }
  
@@ -1915,8 +1925,7 @@ export class BarkoderViewIOS extends View {
     // Convert Base64 string to NSData
     const nsData = NSData.alloc().initWithBase64EncodedStringOptions(
       cleanString,
-      // NativeScript strips the enum-name prefix: NSDataBase64DecodingIgnoreUnknownCharacters -> IgnoreUnknownCharacters
-      NSDataBase64DecodingOptions.IgnoreUnknownCharacters
+      NSDataBase64DecodingOptions.NSDataBase64DecodingIgnoreUnknownCharacters
     );
 
     if (nsData) {
@@ -1939,6 +1948,18 @@ export class BarkoderViewIOS extends View {
 
   setAREmitResultsAtSessionEndOnly(enabled: boolean): void {
     this.bkdView.config.arConfig.emitResultsAtSessionEndOnly = enabled
+  }
+
+  getARResultLimit(): any {
+    return this.bkdView.config.arConfig.resultLimit;
+  }
+
+  getARContinueScanningOnLimit(): any {
+    return this.bkdView.config.arConfig.continueScanningOnLimit;
+  }
+
+  getAREmitResultsAtSessionEndOnly(): any {
+    return this.bkdView.config.arConfig.emitResultsAtSessionEndOnly;
   }
  
    getResultDisappearanceDelayMs(): any {
@@ -1973,7 +1994,7 @@ export class BarkoderViewIOS extends View {
      this.bkdView.config.arConfig.headerTextFormat = format
    }
  
-   getARHeaderTextFormat(_format?: string): any {
+   getARHeaderTextFormat(format: string): void {
      return this.bkdView.config.arConfig.headerTextFormat
    }
 
@@ -2021,6 +2042,594 @@ export class BarkoderViewIOS extends View {
     return this.bkdView.config.decoderConfig.returnOnlyMatchedResults;
   }
 
+  // ---------------------------------------------------------------------------
+  // Decoder: deblur, effort and smart grid per barcode type
+  // ---------------------------------------------------------------------------
+
+  setCode128Deblur(deblur: number): void {
+    this.bkdView.config.decoderConfig.code128Deblur = deblur;
+  }
+
+  getCode128Deblur(): any {
+    return this.bkdView.config.decoderConfig.code128Deblur;
+  }
+
+  setQrDeblur(deblur: number): void {
+    this.bkdView.config.decoderConfig.qr.deblur = deblur;
+  }
+
+  getQrDeblur(): any {
+    return this.bkdView.config.decoderConfig.qr.deblur;
+  }
+
+  setQrEffort(effort: number): void {
+    this.bkdView.config.decoderConfig.qr.effort = effort;
+  }
+
+  getQrEffort(): any {
+    return this.bkdView.config.decoderConfig.qr.effort;
+  }
+
+  setQrSmartGrid(smartGrid: number): void {
+    this.bkdView.config.decoderConfig.qr.smartGrid = smartGrid;
+  }
+
+  getQrSmartGrid(): any {
+    return this.bkdView.config.decoderConfig.qr.smartGrid;
+  }
+
+  setDatamatrixDeblur(deblur: number): void {
+    this.bkdView.config.decoderConfig.datamatrix.deblur = deblur;
+  }
+
+  getDatamatrixDeblur(): any {
+    return this.bkdView.config.decoderConfig.datamatrix.deblur;
+  }
+
+  setDatamatrixEffort(effort: number): void {
+    this.bkdView.config.decoderConfig.datamatrix.effort = effort;
+  }
+
+  getDatamatrixEffort(): any {
+    return this.bkdView.config.decoderConfig.datamatrix.effort;
+  }
+
+  setDatamatrixSmartGrid(smartGrid: number): void {
+    this.bkdView.config.decoderConfig.datamatrix.smartGrid = smartGrid;
+  }
+
+  getDatamatrixSmartGrid(): any {
+    return this.bkdView.config.decoderConfig.datamatrix.smartGrid;
+  }
+
+  setAztecDeblur(deblur: number): void {
+    this.bkdView.config.decoderConfig.aztec.deblur = deblur;
+  }
+
+  getAztecDeblur(): any {
+    return this.bkdView.config.decoderConfig.aztec.deblur;
+  }
+
+  setAztecSmartGrid(smartGrid: number): void {
+    this.bkdView.config.decoderConfig.aztec.smartGrid = smartGrid;
+  }
+
+  getAztecSmartGrid(): any {
+    return this.bkdView.config.decoderConfig.aztec.smartGrid;
+  }
+
+  setPdf417Deblur(deblur: number): void {
+    this.bkdView.config.decoderConfig.PDF417.deblur = deblur;
+  }
+
+  getPdf417Deblur(): any {
+    return this.bkdView.config.decoderConfig.PDF417.deblur;
+  }
+
+  setPdf417Effort(effort: number): void {
+    this.bkdView.config.decoderConfig.PDF417.effort = effort;
+  }
+
+  getPdf417Effort(): any {
+    return this.bkdView.config.decoderConfig.PDF417.effort;
+  }
+
+  /**
+   * OCR Text recognition languages, BCP 47 codes such as "en", "de", "sr-Latn" (getAvailableTextLanguages lists them).
+   * An empty list uses the recognizer's default languages.
+   */
+  setOcrTextLanguages(languages: string[]): void {
+    const nativeLanguages = NSMutableArray.alloc<string>().init();
+    (languages || []).filter((language) => !!language).forEach((language) => nativeLanguages.addObject(language));
+    this.bkdView.config.decoderConfig.ocrText.languages = nativeLanguages;
+  }
+
+  getOcrTextLanguages(): string[] {
+    return this.nsArrayToArray(this.bkdView.config.decoderConfig.ocrText.languages);
+  }
+
+  setBarcodeTypeDecodingMethod(decoder: BarkoderConstants.DecoderType, decodingMethod: BarkoderConstants.DecodingMethod): void {
+    // DecoderType and DecodingMethod have the SDK's values
+    const specificConfig = this.bkdView.config.decoderConfig.getConfigForDecoder(decoder);
+    if (specificConfig) {
+      specificConfig.decodingMethod = decodingMethod;
+    }
+  }
+
+  getBarcodeTypeDecodingMethod(decoder: BarkoderConstants.DecoderType): any {
+    const specificConfig = this.bkdView.config.decoderConfig.getConfigForDecoder(decoder);
+    return specificConfig ? specificConfig.decodingMethod : null;
+  }
+
+  setCustomOptionString(optionName: string, optionValue: string): void {
+    this.bkdView.config.decoderConfig.setcustomOptionStringValue(optionName, optionValue);
+  }
+
+  getCustomOptionString(optionName: string): any {
+    return this.bkdView.config.decoderConfig.getcustomOptionString(optionName);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Locations and result confirmation
+  // ---------------------------------------------------------------------------
+
+  setLocationCornerRadius(locationCornerRadius: number): void {
+    this.bkdView.config.locationCornerRadius = locationCornerRadius;
+  }
+
+  getLocationCornerRadius(): any {
+    return this.bkdView.config.locationCornerRadius;
+  }
+
+  setResultConfirmationCount(resultConfirmationCount: number): void {
+    this.bkdView.config.resultConfirmationCount = resultConfirmationCount;
+  }
+
+  getResultConfirmationCount(): any {
+    return this.bkdView.config.resultConfirmationCount;
+  }
+
+  setResultConfirmationMinDurationMs(resultConfirmationMinDurationMs: number): void {
+    this.bkdView.config.resultConfirmationMinDurationMs = resultConfirmationMinDurationMs;
+  }
+
+  getResultConfirmationMinDurationMs(): any {
+    return this.bkdView.config.resultConfirmationMinDurationMs;
+  }
+
+  setResultConfirmationTimeoutMs(resultConfirmationTimeoutMs: number): void {
+    this.bkdView.config.resultConfirmationTimeoutMs = resultConfirmationTimeoutMs;
+  }
+
+  getResultConfirmationTimeoutMs(): any {
+    return this.bkdView.config.resultConfirmationTimeoutMs;
+  }
+
+  setResultConfirmationResetOnNewBarcodeMs(resultConfirmationResetOnNewBarcodeMs: number): void {
+    this.bkdView.config.resultConfirmationResetOnNewBarcodeMs = resultConfirmationResetOnNewBarcodeMs;
+  }
+
+  getResultConfirmationResetOnNewBarcodeMs(): any {
+    return this.bkdView.config.resultConfirmationResetOnNewBarcodeMs;
+  }
+
+  setShowFrameCandidates(enabled: boolean): void {
+    this.bkdView.config.showFrameCandidates = enabled;
+  }
+
+  getShowFrameCandidates(): any {
+    return this.bkdView.config.showFrameCandidates;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Camera exposure
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Meters auto exposure on the middle of the region of interest: sizePercent is the metered area, percent of the
+   * region's width and height (e.g. 30); 0 turns it off.
+   */
+  setRoiExposureMetering(roiExposureMetering: number): void {
+    this._roiExposureMetering = roiExposureMetering;
+    this.bkdView.setROIExposureMeteringWithSizePercent(roiExposureMetering);
+  }
+
+  getRoiExposureMetering(): any {
+    return this._roiExposureMetering;
+  }
+
+  /**
+   * Cycles through these exposure compensation values, such as [-1, 0, 1]. An empty list stops it.
+   */
+  setExposureCompensationSequence(sequence: number[]): void {
+    const values = (sequence || []).slice();
+    this._exposureCompensationSequence = values;
+    // The SDK takes [Float]: Math.fround gives each value exactly as a Float, so the bridge always accepts it
+    const nativeValues = NSMutableArray.alloc<number>().init();
+    values.forEach((value) => nativeValues.addObject(Math.fround(value)));
+    this.bkdView.setExposureCompensationSequence(nativeValues);
+  }
+
+  getExposureCompensationSequence(): number[] {
+    return this._exposureCompensationSequence.slice();
+  }
+
+  // ---------------------------------------------------------------------------
+  // AR mode
+  // ---------------------------------------------------------------------------
+
+  setARLocationTransitionAcceleration(arLocationTransitionAcceleration: number): void {
+    this.bkdView.config.arConfig.locationTransitionAcceleration = arLocationTransitionAcceleration;
+  }
+
+  getARLocationTransitionAcceleration(): any {
+    return this.bkdView.config.arConfig.locationTransitionAcceleration;
+  }
+
+  setARLocationTransitionDeceleration(arLocationTransitionDeceleration: number): void {
+    this.bkdView.config.arConfig.locationTransitionDeceleration = arLocationTransitionDeceleration;
+  }
+
+  getARLocationTransitionDeceleration(): any {
+    return this.bkdView.config.arConfig.locationTransitionDeceleration;
+  }
+
+  setARUseGyroscope(arUseGyroscope: boolean): void {
+    this.bkdView.config.arConfig.useGyroscope = arUseGyroscope;
+  }
+
+  getARUseGyroscope(): any {
+    return this.bkdView.config.arConfig.useGyroscope;
+  }
+
+  setARHideOutsideScanArea(arHideOutsideScanArea: boolean): void {
+    this.bkdView.config.arConfig.hideOutsideScanArea = arHideOutsideScanArea;
+  }
+
+  getARHideOutsideScanArea(): any {
+    return this.bkdView.config.arConfig.hideOutsideScanArea;
+  }
+
+  setARSkipTrackedRegions(arSkipTrackedRegions: boolean): void {
+    this.bkdView.config.arConfig.skipTrackedRegions = arSkipTrackedRegions;
+  }
+
+  getARSkipTrackedRegions(): any {
+    return this.bkdView.config.arConfig.skipTrackedRegions;
+  }
+
+  setARSkipRefreshMs(arSkipRefreshMs: number): void {
+    this.bkdView.config.arConfig.skipRefreshMs = arSkipRefreshMs;
+  }
+
+  getARSkipRefreshMs(): any {
+    return this.bkdView.config.arConfig.skipRefreshMs;
+  }
+
+  setARSkipMaxResults(arSkipMaxResults: number): void {
+    this.bkdView.config.arConfig.skipMaxResults = arSkipMaxResults;
+  }
+
+  getARSkipMaxResults(): any {
+    return this.bkdView.config.arConfig.skipMaxResults;
+  }
+
+  setARSkipMaxSpeedPercent(arSkipMaxSpeedPercent: number): void {
+    this.bkdView.config.arConfig.skipMaxSpeedPercent = arSkipMaxSpeedPercent;
+  }
+
+  getARSkipMaxSpeedPercent(): any {
+    return this.bkdView.config.arConfig.skipMaxSpeedPercent;
+  }
+
+  setARSkipLookWhileMoving(arSkipLookWhileMoving: boolean): void {
+    this.bkdView.config.arConfig.skipLookWhileMoving = arSkipLookWhileMoving;
+  }
+
+  getARSkipLookWhileMoving(): any {
+    return this.bkdView.config.arConfig.skipLookWhileMoving;
+  }
+
+  setARShowSkippedShade(arShowSkippedShade: boolean): void {
+    this.bkdView.config.arConfig.showSkippedShade = arShowSkippedShade;
+  }
+
+  getARShowSkippedShade(): any {
+    return this.bkdView.config.arConfig.showSkippedShade;
+  }
+
+  setARAppearDurationMs(arAppearDurationMs: number): void {
+    this.bkdView.config.arConfig.appearDurationMs = arAppearDurationMs;
+  }
+
+  getARAppearDurationMs(): any {
+    return this.bkdView.config.arConfig.appearDurationMs;
+  }
+
+  setARAppearStartPercent(arAppearStartPercent: number): void {
+    this.bkdView.config.arConfig.appearStartPercent = arAppearStartPercent;
+  }
+
+  getARAppearStartPercent(): any {
+    return this.bkdView.config.arConfig.appearStartPercent;
+  }
+
+  setARAppearCurve(arAppearCurve: number): void {
+    this.bkdView.config.arConfig.appearCurve = arAppearCurve;
+  }
+
+  getARAppearCurve(): any {
+    return this.bkdView.config.arConfig.appearCurve;
+  }
+
+  setARCornerRadius(arCornerRadius: number): void {
+    this.bkdView.config.arConfig.cornerRadius = arCornerRadius;
+  }
+
+  getARCornerRadius(): any {
+    return this.bkdView.config.arConfig.cornerRadius;
+  }
+
+  setARRevealMaxSpeedPercent(arRevealMaxSpeedPercent: number): void {
+    this.bkdView.config.arConfig.revealMaxSpeedPercent = arRevealMaxSpeedPercent;
+  }
+
+  getARRevealMaxSpeedPercent(): any {
+    return this.bkdView.config.arConfig.revealMaxSpeedPercent;
+  }
+
+  setARGlideMaxJump(arGlideMaxJump: number): void {
+    this.bkdView.config.arConfig.glideMaxJump = arGlideMaxJump;
+  }
+
+  getARGlideMaxJump(): any {
+    return this.bkdView.config.arConfig.glideMaxJump;
+  }
+
+  setARPredictionMaxMs(arPredictionMaxMs: number): void {
+    this.bkdView.config.arConfig.predictionMaxMs = arPredictionMaxMs;
+  }
+
+  getARPredictionMaxMs(): any {
+    return this.bkdView.config.arConfig.predictionMaxMs;
+  }
+
+  /**
+   * AR mode's decoding timeout: a frame's decode stops after this many ms. Used instead of the
+   * decoder's decodingTimeoutMs while AR is on. 0: no limit. Default 400.
+   */
+  setARDecodingTimeoutMs(arDecodingTimeoutMs: number): void {
+    this.bkdView.config.arConfig.decodingTimeoutMs = arDecodingTimeoutMs;
+  }
+
+  getARDecodingTimeoutMs(): any {
+    return this.bkdView.config.arConfig.decodingTimeoutMs;
+  }
+
+  setARScanLayoutAutoAccept(arScanLayoutAutoAccept: boolean): void {
+    this.bkdView.config.arConfig.scanLayoutAutoAccept = arScanLayoutAutoAccept;
+  }
+
+  getARScanLayoutAutoAccept(): any {
+    return this.bkdView.config.arConfig.scanLayoutAutoAccept;
+  }
+
+  setARScanLayoutTextInside(arScanLayoutTextInside: boolean): void {
+    this.bkdView.config.arConfig.scanLayoutTextInside = arScanLayoutTextInside;
+  }
+
+  getARScanLayoutTextInside(): any {
+    return this.bkdView.config.arConfig.scanLayoutTextInside;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scan layouts
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The scan layout (JSON): labels described as an anchor barcode plus the fields around it. Empty: none.
+   * checkScanLayout tells whether the SDK can use it.
+   */
+  setScanLayout(scanLayout: string): void {
+    this.bkdView.config.decoderConfig.scanLayout = scanLayout;
+  }
+
+  getScanLayout(): any {
+    return this.bkdView.config.decoderConfig.scanLayout;
+  }
+
+  /**
+   * Ends the label being collected: the next frame starts a new one (AR mode: the Reset button).
+   */
+  resetScanLayout(): void {
+    this.bkdView.resetScanLayout();
+  }
+
+  /**
+   * Returns the label collected so far and starts the next one (AR mode: the Accept button).
+   */
+  acceptScanLayout(): void {
+    this.bkdView.acceptScanLayout();
+  }
+
+  /**
+   * Configures the Reset and Accept buttons shown for scan layouts in AR mode. Anything left out keeps the SDK's default.
+   * @param frame [x, y, width, height] of the two buttons' area, in points
+   * @param titles [reset, accept]
+   * @param iconsBase64 [reset, accept]
+   * @param textColor titles and icons
+   * @param backgroundColors [reset, acceptWaiting, acceptRequired, acceptComplete]
+   * @param cornerRadius in points; below 0 keeps the default (12 pt)
+   */
+  configureScanLayoutButtons(
+    visible: boolean,
+    frame: number[] | null = null,
+    titles: string[] | null = null,
+    iconsBase64: string[] | null = null,
+    textColor: string | Color | null = null,
+    backgroundColors: (string | Color)[] | null = null,
+    cornerRadius: number = -1
+  ): void {
+    if (!this.bkdView) {
+      return;
+    }
+
+    const rect: CGRect | null = frame && frame.length === 4
+      ? { origin: { x: frame[0], y: frame[1] }, size: { width: frame[2], height: frame[3] } }
+      : null;
+    const nativeFrame = rect ? NSValue.valueWithCGRect(rect) : null;
+
+    const title = (index: number): string | null => titles && titles.length > index ? titles[index] : null;
+    const icon = (index: number): UIImage | null => iconsBase64 && iconsBase64.length > index ? this.decodeBase64ToImage(iconsBase64[index]) : null;
+    const background = (index: number): UIColor | null => backgroundColors && backgroundColors.length > index
+      ? this.colorToUIColorOrNull(backgroundColors[index])
+      : null;
+
+    this.bkdView.configureScanLayoutButtonsWithVisibleFrameResetTitleAcceptTitleResetIconAcceptIconTitleColorResetColorAcceptColorWaitingAcceptColorRequiredAcceptColorCompleteCornerRadiusOnStateChanged(
+      visible,
+      nativeFrame,
+      title(0),
+      title(1),
+      icon(0),
+      icon(1),
+      this.colorToUIColorOrNull(textColor),
+      background(0),
+      background(1),
+      background(2),
+      background(3),
+      cornerRadius >= 0 ? cornerRadius : null,
+      null
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // App-wide (global) settings
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Auto boost for every scanner in the app: frames decode with stronger settings for a barcode the decoder sees
+   * but cannot read.
+   */
+  setAutoBoostEnabled(enabled: boolean): void {
+    this.bkdView.config.autoBoostEnabled = enabled;
+  }
+
+  isAutoBoostEnabled(): any {
+    return this.bkdView.config.autoBoostEnabled;
+  }
+
+  /**
+   * The OCR Text languages this build reads (the codes setOcrTextLanguages accepts).
+   */
+  getAvailableTextLanguages(): string[] {
+    return this.nsArrayToArray(Config.getAvailableTextLanguages());
+  }
+
+  /**
+   * Checks a scan layout without setting it: an empty string when the SDK can use it, else what is wrong with it.
+   */
+  checkScanLayout(scanLayout: string): string {
+    return Config.checkScanLayout(scanLayout) || "";
+  }
+
+  // GlobalOption has the SDK's values
+  setGlobalOption(option: BarkoderConstants.GlobalOption, value: number): number {
+    return Config.setGlobalOptionValue(option as number, value);
+  }
+
+  getGlobalOption(option: BarkoderConstants.GlobalOption): number {
+    return Config.getGlobalOption(option as number);
+  }
+
+  // ---------------------------------------------------------------------------
+  // ML models (app-wide). The add calls give back the model's index (or a count for the folder calls), -1 or -2 when
+  // refused; setMLModel / setMLModelByName give back 0 or -1. error holds the SDK's reason.
+  // MLModelType has the SDK's BKModelType values.
+  // ---------------------------------------------------------------------------
+
+  addMLModelFile(type: BarkoderConstants.MLModelType, path: string, name: string): BarkoderConstants.MLModelResult {
+    const error = new interop.Reference<string>();
+    const result = Config.addMLModelFilePathNameError(type as number, path, name, error);
+    return this.mlModelResult(result, error);
+  }
+
+  /**
+   * Adds an ML model from its bytes, given as a base64 string.
+   */
+  addMLModelData(type: BarkoderConstants.MLModelType, dataBase64: string, name: string): BarkoderConstants.MLModelResult {
+    const data = NSData.alloc().initWithBase64EncodedStringOptions(dataBase64 || "", NSDataBase64DecodingOptions.IgnoreUnknownCharacters);
+    if (!data) {
+      return { result: -1, error: "The model data is not valid base64" };
+    }
+    const error = new interop.Reference<string>();
+    const result = Config.addMLModelDataDataNameError(type as number, data, name, error);
+    return this.mlModelResult(result, error);
+  }
+
+  /**
+   * Adds an ML model from the app bundle: iOS has no assets, so assetPath is a file in the app bundle.
+   */
+  addMLModelAsset(type: BarkoderConstants.MLModelType, assetPath: string, name: string): BarkoderConstants.MLModelResult {
+    return this.addMLModelFile(type, this.bundlePath(assetPath), name);
+  }
+
+  addMLModelFolder(type: BarkoderConstants.MLModelType, path: string): BarkoderConstants.MLModelResult {
+    const error = new interop.Reference<string>();
+    const result = Config.addMLModelFolderPathError(type as number, path, error);
+    return this.mlModelResult(result, error);
+  }
+
+  /**
+   * Adds every ML model of the type in a folder of the app bundle (iOS has no assets).
+   */
+  addMLModelAssets(type: BarkoderConstants.MLModelType, assetFolder: string): BarkoderConstants.MLModelResult {
+    return this.addMLModelFolder(type, this.bundlePath(assetFolder));
+  }
+
+  getMLModelCount(type: BarkoderConstants.MLModelType): number {
+    return Config.getMLModelCount(type as number);
+  }
+
+  /**
+   * The model's information as JSON (as Android gives it), or an empty string for a wrong index.
+   */
+  getMLModelInfo(type: BarkoderConstants.MLModelType, index: number): string {
+    const info = Config.getMLModelInfoIndex(type as number, index);
+    if (!info) {
+      return "";
+    }
+    try {
+      if (NSJSONSerialization.isValidJSONObject(info)) {
+        const data = NSJSONSerialization.dataWithJSONObjectOptionsError(info, NSJSONWritingOptions.SortedKeys);
+        if (data) {
+          return NSString.alloc().initWithDataEncoding(data, NSUTF8StringEncoding).toString();
+        }
+      }
+    } catch (e) {
+      console.error("getMLModelInfo: could not convert the model's information to JSON:", e);
+    }
+    return info.description;
+  }
+
+  setMLModel(type: BarkoderConstants.MLModelType, index: number): BarkoderConstants.MLModelResult {
+    const error = new interop.Reference<string>();
+    const result = Config.setMLModelIndexError(type as number, index, error);
+    return this.mlModelResult(result, error);
+  }
+
+  setMLModelByName(type: BarkoderConstants.MLModelType, name: string): BarkoderConstants.MLModelResult {
+    const error = new interop.Reference<string>();
+    const result = Config.setMLModelByNameNameError(type as number, name, error);
+    return this.mlModelResult(result, error);
+  }
+
+  /**
+   * The index of the selected model of the type (0 = the build's default; -1: none).
+   */
+  getMLModel(type: BarkoderConstants.MLModelType): number {
+    return Config.getMLModel(type as number);
+  }
+
   /**
    * Configures the Barkoder functionality based on the provided configuration
    */
@@ -2043,13 +2652,50 @@ export class BarkoderViewIOS extends View {
     );
   }
 
-  /**
-   * Converts a color string to a UIColor.
-   * Accepts what NativeScript's Color accepts: #RGB, #RRGGBB, #RRGGBBAA, names, rgb()/rgba().
-   * The previous parser read only the first six hex digits, so an alpha channel was dropped.
-   */
   private hexToUIColor(hexColor: string): UIColor {
-    return new Color(hexColor).ios;
+    hexColor = hexColor.replace("#", "");
+    const red = parseInt(hexColor.substring(0, 2), 16) / 255.0;
+    const green = parseInt(hexColor.substring(2, 4), 16) / 255.0;
+    const blue = parseInt(hexColor.substring(4, 6), 16) / 255.0;
+    return new UIColor({ red: red, green: green, blue: blue, alpha: 1 });
+  }
+
+  // A color as a UIColor; null (the SDK's default) when it is missing or cannot be read
+  private colorToUIColorOrNull(color: string | Color | null): UIColor | null {
+    if (color == null || color === "") {
+      return null;
+    }
+    try {
+      return (color instanceof Color ? color : new Color(color as string)).ios;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  private nsArrayToArray(nsArray: any): any[] {
+    if (!nsArray) {
+      return [];
+    }
+    if (Array.isArray(nsArray)) {
+      return nsArray.slice();
+    }
+    const result: any[] = [];
+    for (let i = 0; i < nsArray.count; i++) {
+      result.push(nsArray.objectAtIndex(i));
+    }
+    return result;
+  }
+
+  private mlModelResult(result: number, error: interop.Reference<string>): BarkoderConstants.MLModelResult {
+    const errorText = error.value;
+    return { result: result, error: errorText ? String(errorText) : "" };
+  }
+
+  // A path in the app bundle, for the asset calls (iOS has no assets)
+  private bundlePath(assetPath: string): string {
+    const relative = (assetPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const base = NSBundle.mainBundle.resourcePath || NSBundle.mainBundle.bundlePath;
+    return relative ? `${base}/${relative}` : base;
   }
 
   private getPropertiesAndMethods(obj: any): void {

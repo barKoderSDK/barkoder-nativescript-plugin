@@ -166,15 +166,37 @@ declare class Code93Config extends SpecificConfig {
 
 declare class Config extends NSObject {
 
+	static addMLModelDataDataNameError(type: BKModelType, data: NSData, name: string, error: interop.Pointer | interop.Reference<string>): number;
+
+	static addMLModelFilePathNameError(type: BKModelType, path: string, name: string, error: interop.Pointer | interop.Reference<string>): number;
+
+	static addMLModelFolderPathError(type: BKModelType, path: string, error: interop.Pointer | interop.Reference<string>): number;
+
 	static alloc(): Config; // inherited from NSObject
+
+	static checkScanLayout(layout: string): string;
 
 	static configWithLicenseKeyLicenseCheckHandler(key: string, callback: (p1: LicenseCheckResult) => void): ConfigResponse;
 
+	static getAvailableTextLanguages(): NSArray<string>;
+
 	static getGlobalOption(option: GlobalOption): number;
+
+	static getMLModel(type: BKModelType): number;
+
+	static getMLModelCount(type: BKModelType): number;
+
+	static getMLModelInfoIndex(type: BKModelType, index: number): NSDictionary<string, any>;
 
 	static new(): Config; // inherited from NSObject
 
 	static setGlobalOptionValue(option: GlobalOption, value: number): number;
+
+	static setMLModelByNameNameError(type: BKModelType, name: string, error: interop.Pointer | interop.Reference<string>): number;
+
+	static setMLModelIndexError(type: BKModelType, index: number, error: interop.Pointer | interop.Reference<string>): number;
+
+	static setcustomOptionGlobalValue(option: string, value: number): void;
 
 	readonly PDF417: PDF417Config;
 
@@ -448,7 +470,30 @@ declare const enum GlobalOption {
 
 	MulticodeCachingEnabled = 2,
 
-	MulticodeCachingDuration = 3
+	MulticodeCachingDuration = 3,
+
+	LazyInitEnable = 4,
+
+	RestultLocationPreview = 5,
+
+	DisableGPUCompletely = 6,
+
+	MLInputSizeFast = 7,
+
+	MLInputSizeNormal = 8,
+
+	MLInputSizeSlow = 9,
+
+	MLInputSizeRigorous = 10,
+
+	SetMaximumTotalThreads = 11
+}
+
+declare const enum BKModelType {
+
+	Locator = 0,
+
+	MrzOcr = 1
 }
 
 declare class IATA25Config extends SpecificConfig {

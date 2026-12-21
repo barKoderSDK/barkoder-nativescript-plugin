@@ -1,4 +1,6 @@
-import { Color, Observable, View } from '@nativescript/core';
+import { Observable } from 'tns-core-modules/data/observable';
+
+import { View } from '@nativescript/core';
 import { isAndroid, isIOS } from "@nativescript/core/platform";
 import { BarkoderViewAndroid } from './barkoder-nativescript.android';
 import { BarkoderViewIOS } from './barkoder-nativescript.ios';
@@ -59,8 +61,15 @@ export enum DecoderType {
   KIX = 37,
   JapanesePost = 38,
   MaxiCode = 39,
-  OCRText = 40
-
+  OCRText = 40,
+  RMQR = 41,
+  Pharmacode = 42,
+  PharmacodeTwoTrack = 43,
+  UPU4State = 44,
+  CanadaPost = 45,
+  HanXin = 46,
+  Mailmark = 47,
+  CEPNet = 48
 }
 
 export enum FormattingType {
@@ -107,11 +116,6 @@ export enum Code39ChecksumType {
   Enabled = 1
 }
 
-export enum IdDocumentMasterChecksumType {
-  Disabled = 0,
-  Enabled = 1
-}
-
   export enum BarkoderCameraPosition {
     Back = 0,
     Front = 1
@@ -148,6 +152,36 @@ export enum IdDocumentMasterChecksumType {
     POINT = 2
   }
 
+  // How a 1D barcode type is read (setBarcodeTypeDecodingMethod). The values are the SDK's own.
+  export enum DecodingMethod {
+    Default = 0,
+    Segmented = 1,
+    Line = 2,
+    LineAndSegmented = 3
+  }
+
+  // The kind of ML model the ML model methods work on (the SDK's BKModelType values).
+  export enum MLModelType {
+    Locator = 0,
+    MrzOcr = 1
+  }
+
+  // The SDK's app-wide options (setGlobalOption / getGlobalOption). The values are the SDK's own.
+  export enum GlobalOption {
+    SetMaximumThreads = 0,
+    UseGPU = 1,
+    MulticodeCachingEnabled = 2,
+    MulticodeCachingDuration = 3,
+    LazyInitEnable = 4,
+    ResultLocationPreview = 5,
+    DisableGPUCompletely = 6,
+    MLInputSizeFast = 7,
+    MLInputSizeNormal = 8,
+    MLInputSizeSlow = 9,
+    MLInputSizeRigorous = 10,
+    SetMaximumTotalThreads = 11
+  }
+
 export class Common extends Observable {
 
 }
@@ -164,6 +198,12 @@ export interface FlashAvailableCallback {
   onFlashAvailable(isFlashAvailable: any)
 }
 
+// What the ML model methods give back: the SDK's result and its error text (empty when there is none).
+export interface MLModelResult {
+  result: number;
+  error: string;
+}
+
 export class BarkoderConfig {
   locationLineColor?: string;
   locationLineWidth?: number;
@@ -176,7 +216,7 @@ export class BarkoderConfig {
   locationInPreviewEnabled?: boolean;
   pinchToZoomEnabled?: boolean;
   regionOfInterestVisible?: boolean;
-  barkoderResolution?: number | BarkoderResolution;
+  barkoderResolution?: number; 
   beepOnSuccessEnabled?: boolean;
   vibrateOnSuccessEnabled?: boolean;
   decoder?: DekoderConfig;
@@ -185,45 +225,23 @@ export class BarkoderConfig {
       Object.assign(this, config);
   }
 
-  /**
-   * The native SDKs read colors as signed ARGB ints (see the SDK's templates.json);
-   * Android's JSONObject.getInt() rejects a "#RRGGBB" string and aborts the whole config.
-   */
-  private static colorToArgbInt(value: any): number | undefined {
-      if (value === null || value === undefined) return undefined;
-      if (typeof value === 'number') return value | 0;
-      return new Color(value).argb | 0;
-  }
-
-  /** barkoderResolution is an int natively (HD = 0, FHD = 1, UHD = 2). */
-  private static resolutionToInt(value: any): number | undefined {
-      if (value === null || value === undefined) return undefined;
-      if (typeof value === 'number') return value;
-      switch (value) {
-          case BarkoderResolution.HD: return 0;
-          case BarkoderResolution.FHD: return 1;
-          case BarkoderResolution.UHD: return 2;
-          default: return undefined;
-      }
-  }
-
   toJsonString(): string {
       const configAsJson: { [key: string]: any } = {
-          "locationLineColor": BarkoderConfig.colorToArgbInt(this.locationLineColor),
+          "locationLineColor": this.locationLineColor,
           "locationLineWidth": this.locationLineWidth,
-          "roiLineColor": BarkoderConfig.colorToArgbInt(this.roiLineColor),
+          "roiLineColor": this.roiLineColor,
           "roiLineWidth": this.roiLineWidth,
-          "roiOverlayBackgroundColor": BarkoderConfig.colorToArgbInt(this.roiOverlayBackgroundColor),
+          "roiOverlayBackgroundColor": this.roiOverlayBackgroundColor,
           "closeSessionOnResultEnabled": this.closeSessionOnResultEnabled,
           "imageResultEnabled": this.imageResultEnabled,
           "locationInImageResultEnabled": this.locationInImageResultEnabled,
           "locationInPreviewEnabled": this.locationInPreviewEnabled,
           "pinchToZoomEnabled": this.pinchToZoomEnabled,
           "regionOfInterestVisible": this.regionOfInterestVisible,
-          "barkoderResolution": BarkoderConfig.resolutionToInt(this.barkoderResolution),
+          "barkoderResolution": this.barkoderResolution,
           "beepOnSuccessEnabled": this.beepOnSuccessEnabled,
           "vibrateOnSuccessEnabled": this.vibrateOnSuccessEnabled,
-          "decoder": this.decoder ? this.decoder.toMap() : undefined
+          "decoder": this.decoder.toMap()
       };
 
       return JSON.stringify(configAsJson);
@@ -261,7 +279,7 @@ export class DekoderConfig {
   code32?: BarcodeConfig;
   telepen?: BarcodeConfig;
   dotcode?: BarcodeConfig;
-  idDocument?: IdDocumentBarcodeConfig | BarcodeConfig;
+  idDocument?: BarcodeConfig;
   databar14?: BarcodeConfig;
   databarExpanded?: BarcodeConfig;
   databarLimited?: BarcodeConfig;
@@ -271,11 +289,17 @@ export class DekoderConfig {
   australianPost?: BarcodeConfig;
   royalMail?: BarcodeConfig;
   kix?: BarcodeConfig;
-  japanesePost?: BarcodeConfig;
-  /** @deprecated misspelled; use japanesePost */
   japanasePost?: BarcodeConfig;
   maxicode?: BarcodeConfig;
   ocrText?: BarcodeConfig;
+  rmqr?: BarcodeConfig;
+  pharmacode?: BarcodeConfigWithLength;
+  pharmacodeTwoTrack?: BarcodeConfigWithLength;
+  upu4State?: BarcodeConfig;
+  canadaPost?: BarcodeConfig;
+  hanXin?: BarcodeConfig;
+  mailmark?: BarcodeConfig;
+  cepNet?: BarcodeConfig;
   general?: GeneralSettings;
 
   constructor(config: Partial<DekoderConfig>) {
@@ -312,23 +336,28 @@ export class DekoderConfig {
       'Code 32': this.code32?.toMap(),   
       'Telepen': this.telepen?.toMap(), 
       'Dotcode': this.dotcode?.toMap(),
-      // The Android SDK reads "masterChecksum" unconditionally for ID Document,
-      // so it is always sent (Disabled unless set, as in the SDK templates).
-      'ID Document': this.idDocument
-        ? { masterChecksum: IdDocumentMasterChecksumType.Disabled, ...this.idDocument.toMap() }
-        : undefined,
+      'ID Document': this.idDocument?.toMap(),
       'Databar 14': this.databar14?.toMap(),
       'Databar Expanded': this.databarExpanded?.toMap(),
       'Databar Limited': this.databarLimited?.toMap(),
-      'Postal IMB': this.postalIMB?.toMap(),
+      'Intelligent Mail': this.postalIMB?.toMap(),
       'Postnet': this.postnet?.toMap(),
       'Planet': this.planet?.toMap(),
       'Australian Post': this.australianPost?.toMap(),
       'Royal Mail': this.royalMail?.toMap(),
-      'KIX': this.kix?.toMap(),
-      'Japanese Post': (this.japanesePost ?? this.japanasePost)?.toMap(),
+      'PostNL KIX': this.kix?.toMap(),
+      'Japanese Post': this.japanasePost?.toMap(),
       'MaxiCode': this.maxicode?.toMap(),
       'OCR Text': this.ocrText?.toMap(),
+      // Pharmacode lengths are the number of bars
+      'rMQR': this.rmqr?.toMap(),
+      'Pharmacode': this.pharmacode?.toMap(),
+      'Pharmacode Two-Track': this.pharmacodeTwoTrack?.toMap(),
+      'UPU 4-State': this.upu4State?.toMap(),
+      'Canada Post': this.canadaPost?.toMap(),
+      'Han Xin': this.hanXin?.toMap(),
+      'Mailmark': this.mailmark?.toMap(),
+      'CEPNet': this.cepNet?.toMap(),
       'general': this.general?.toMap()
     }
 
@@ -455,26 +484,6 @@ export class Code11BarcodeConfig {
   setLengthRange(minLength: number, maxLength: number) {
     this.minLength = minLength;
     this.maxLength = maxLength;
-  }
-}
-
-export class IdDocumentBarcodeConfig {
-  enabled?: boolean;
-  masterChecksum?: IdDocumentMasterChecksumType;
-
-  constructor(config: Partial<IdDocumentBarcodeConfig>) {
-    Object.assign(this, config);
-  }
-
-  toMap() {
-    const map: { [key: string]: any } = {
-      "enabled": this.enabled
-    }
-    if (this.masterChecksum != null) {
-      map["masterChecksum"] = this.masterChecksum;
-    }
-
-    return map;
   }
 }
 
