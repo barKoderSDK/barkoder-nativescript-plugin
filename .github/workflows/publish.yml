@@ -24,8 +24,32 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
+      - name: Determine npm dist-tag
+        id: dist
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+
+          # The git tag (minus a leading "v") must match package.json
+          REF="${GITHUB_REF_NAME#v}"
+          if [[ "$REF" != "$VERSION" ]]; then
+            echo "::error::Git tag '$GITHUB_REF_NAME' does not match package.json version '$VERSION'"
+            exit 1
+          fi
+
+          # 2.0.37-beta.165 -> beta, 2.0.37-rc.1 -> rc, 2.0.37 -> latest
+          if [[ "$VERSION" == *-* ]]; then
+            PRE="${VERSION#*-}"
+            TAG="${PRE%%.*}"
+            [[ "$TAG" =~ ^[A-Za-z] ]] || TAG=next
+          else
+            TAG=latest
+          fi
+
+          echo "Publishing $VERSION with dist-tag '$TAG'"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Verify package
-        run: npm publish --dry-run --ignore-scripts
+        run: npm publish --dry-run --ignore-scripts --tag ${{ steps.dist.outputs.tag }}
 
       - name: Publish to npm
-        run: npm publish --ignore-scripts
+        run: npm publish --ignore-scripts --tag ${{ steps.dist.outputs.tag }}
